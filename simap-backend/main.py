@@ -21,8 +21,9 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from database import escalar, leitura, linha, linhas, transacao
@@ -161,17 +162,85 @@ def _comandos_sql() -> list[str]:
     return [c.strip() for c in sem_comentarios.split(";") if c.strip()]
 
 
+_PALAVRAS_NAO_COLUNA = {"PRIMARY", "INDEX", "KEY", "UNIQUE", "CONSTRAINT", "FOREIGN", "FULLTEXT", "CHECK"}
+
+
+def colunas_esperadas() -> dict[str, list[tuple[str, str]]]:
+    """{tabela: [(coluna, definição)]} extraído dos CREATE TABLE do schema.sql."""
+    esperado: dict[str, list[tuple[str, str]]] = {}
+    for cmd in _comandos_sql():
+        m = re.match(r"CREATE TABLE IF NOT EXISTS\s+(\w+)\s*\((.*)\)[^)]*$", cmd, re.S | re.I)
+        if not m:
+            continue
+        cols = []
+        for linha_def in m.group(2).splitlines():
+            linha_def = linha_def.strip().rstrip(",")
+            partes = linha_def.split(None, 1)
+            if len(partes) == 2 and partes[0].upper() not in _PALAVRAS_NAO_COLUNA:
+                cols.append((partes[0], partes[1]))
+        esperado[m.group(1)] = cols
+    return esperado
+
+
+def _definicao_para_add(definicao: str) -> str:
+    """Adiciona a coluna de forma segura numa tabela que já tem linhas:
+    sem AUTO_INCREMENT/PRIMARY KEY e, se for NOT NULL sem DEFAULT, como NULL."""
+    d = re.sub(r"\bAUTO_INCREMENT\b|\bPRIMARY KEY\b", "", definicao, flags=re.I)
+    if re.search(r"\bNOT NULL\b", d, re.I) and not re.search(r"\bDEFAULT\b", d, re.I):
+        d = re.sub(r"\bNOT NULL\b", "NULL", d, flags=re.I)
+    return re.sub(r"\s+", " ", d).strip()
+
+
+def diagnostico_schema(conn) -> dict:
+    existentes: dict[str, set[str]] = {}
+    for r in linhas(conn, """
+        SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+    """):
+        existentes.setdefault(r["t"].lower(), set()).add(r["c"].lower())
+    resultado = {}
+    for tabela, cols in colunas_esperadas().items():
+        atuais = existentes.get(tabela.lower())
+        resultado[tabela] = {
+            "existe": atuais is not None,
+            "colunas_faltando": [c for c, _ in cols if atuais is not None and c.lower() not in atuais],
+            "colunas_extras": sorted(atuais - {c.lower() for c, _ in cols}) if atuais else [],
+        }
+    return resultado
+
+
+def migrar_colunas_faltantes(conn) -> list[str]:
+    """CREATE TABLE IF NOT EXISTS não altera tabelas antigas: adiciona as colunas que faltam."""
+    aplicadas = []
+    defs = {t: dict(cols) for t, cols in colunas_esperadas().items()}
+    for tabela, info in diagnostico_schema(conn).items():
+        for col in info["colunas_faltando"]:
+            sql = f"ALTER TABLE `{tabela}` ADD COLUMN `{col}` {_definicao_para_add(defs[tabela][col])}"
+            conn.exec_driver_sql(sql)
+            aplicadas.append(sql)
+            log.warning("Migração aplicada: %s", sql)
+    return aplicadas
+
+
 def garantir_schema_e_seed() -> None:
     comandos = _comandos_sql()
     with transacao() as conn:
         for cmd in comandos:
             if cmd.upper().startswith("CREATE TABLE"):
                 conn.exec_driver_sql(cmd)
-        for cmd in comandos:
-            m = re.match(r"INSERT IGNORE INTO\s+(\w+)", cmd, re.I)
-            if m and escalar(conn, f"SELECT COUNT(*) FROM {m.group(1)}") == 0:
-                conn.exec_driver_sql(cmd)
-                log.info("Seed aplicado em %s", m.group(1))
+    with transacao() as conn:
+        migrar_colunas_faltantes(conn)
+    for cmd in comandos:
+        m = re.match(r"INSERT IGNORE INTO\s+(\w+)", cmd, re.I)
+        if not m:
+            continue
+        try:  # cada seed na sua transação: uma falha não impede as demais
+            with transacao() as conn:
+                if escalar(conn, f"SELECT COUNT(*) FROM {m.group(1)}") == 0:
+                    conn.exec_driver_sql(cmd)
+                    log.info("Seed aplicado em %s", m.group(1))
+        except Exception as e:
+            log.error("Seed de %s falhou: %s", m.group(1), e)
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +420,29 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def erro_inesperado(request: Request, exc: Exception):
+    log.exception("Erro não tratado em %s", request.url.path)
+    resp = JSONResponse(status_code=500,
+                        content={"detail": f"Erro interno: {type(exc).__name__}: {str(exc)[:300]}"})
+    # Respostas de erro geradas aqui não passam pelo CORSMiddleware.
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
+
+
+@app.get("/diagnostico/schema")
+def diagnostico():
+    with leitura() as conn:
+        return diagnostico_schema(conn)
+
+
+@app.post("/diagnostico/migrar")
+def migrar():
+    garantir_schema_e_seed()
+    with leitura() as conn:
+        return {"status": "ok", "schema": diagnostico_schema(conn)}
 
 
 @app.get("/")
