@@ -22,8 +22,19 @@ CREATE TABLE IF NOT EXISTS satelite_alerta_inpe (
   longitude          DECIMAL(10,6) NOT NULL,
   tipo_incidente     VARCHAR(100) NOT NULL,
   status_alerta      VARCHAR(20)  NOT NULL DEFAULT 'PENDENTE',
+  satelite           VARCHAR(40)  NULL,
+  municipio          VARCHAR(120) NULL,
+  estado             VARCHAR(60)  NULL,
+  frp                DECIMAL(10,2) NULL,
+  risco_fogo         DECIMAL(5,2) NULL,
+  precipitacao       DECIMAL(8,2) NULL,
+  dias_sem_chuva     INT NULL,
+  focos_proximos     INT NULL,
+  criticidade        VARCHAR(20)  NULL,
+  motivo_criticidade VARCHAR(255) NULL,
   INDEX idx_alerta_data (data_hora_deteccao),
   INDEX idx_alerta_status (status_alerta),
+  INDEX idx_alerta_criticidade (criticidade),
   CONSTRAINT fk_alerta_bioma FOREIGN KEY (id_bioma) REFERENCES regiao_bioma(id_bioma)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

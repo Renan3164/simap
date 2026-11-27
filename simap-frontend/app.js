@@ -8,9 +8,12 @@ const INTERVALO_S = 15;
 const STATUS_LABEL = { PENDENTE: "Pendente", EM_ATENDIMENTO: "Em atendimento", CONCLUIDO: "Concluído" };
 const SEV_LABEL = { BAIXO: "Baixo", MEDIO: "Médio", ALTO: "Alto", CRITICO: "Crítico" };
 const EQ_LABEL = { DISPONIVEL: "Disponível", EM_MISSAO: "Em missão" };
+const CRIT_LABEL = { critico: "Crítico", moderado: "Moderado", fraco: "Anomalia fraca", ruido_urbano: "Ruído urbano" };
+const PREF_CRITICOS = "simap.apenas_criticos";
 
 const state = {
-  filtros: { id_bioma: "", status: "", horas: "", busca: "" },
+  // apenas_criticos: "true" filtra na API; "" = registros brutos do INPE. Ligado por padrão.
+  filtros: { id_bioma: "", status: "", horas: "", busca: "", apenas_criticos: localStorage.getItem(PREF_CRITICOS) === "0" ? "" : "true" },
   gran: "hora",
   live: true,
   countdown: INTERVALO_S,
@@ -61,6 +64,8 @@ function relativo(iso) {
 }
 const coord = (lat, lon) => `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
 const badge = (v, label) => `<span class="badge b-${esc(v)}">${esc(label ?? v)}</span>`;
+const critBadge = (c) => (c ? badge(`crit-${c}`, CRIT_LABEL[c] || c) : "");
+const local = (a) => [a.municipio, a.estado].filter(Boolean).map((x) => esc(x)).join(" / ");
 
 async function api(caminho, opts = {}) {
   const ctrl = new AbortController();
@@ -156,9 +161,10 @@ const grupoMarcadores = L.layerGroup().addTo(mapa);
 function iconeAlerta(a, novo = false) {
   const sev = a.nivel_severidade && a.status_alerta !== "CONCLUIDO" ? ` sev-${a.nivel_severidade}` : "";
   const sel = state.selecionado === a.id_alerta ? " sel" : "";
+  const crit = a.criticidade ? ` crit-${esc(a.criticidade)}` : "";
   return L.divIcon({
     className: "",
-    html: `<div class="mk ${esc(a.status_alerta)}${sev}${novo ? " novo" : ""}${sel}"><span class="core"></span></div>`,
+    html: `<div class="mk ${esc(a.status_alerta)}${sev}${crit}${novo ? " novo" : ""}${sel}"><span class="core"></span></div>`,
     iconSize: [16, 16], iconAnchor: [8, 8], popupAnchor: [0, -8],
   });
 }
@@ -171,8 +177,11 @@ function popupHtml(a) {
     <div class="pop">
       <h4><span>Alerta #${a.id_alerta}</span>${badge(a.status_alerta, STATUS_LABEL[a.status_alerta])}</h4>
       <dl>
+        <dt>Relevância</dt><dd>${critBadge(a.criticidade) || "—"}${a.motivo_criticidade ? `<div class="muted pop-motivo">${esc(a.motivo_criticidade)}</div>` : ""}</dd>
         <dt>Bioma</dt><dd>${esc(a.nome_bioma)}</dd>
+        ${a.municipio || a.estado ? `<dt>Local</dt><dd>${local(a)}</dd>` : ""}
         <dt>Incidente</dt><dd>${esc(a.tipo_incidente)}</dd>
+        ${a.frp != null ? `<dt>Intensidade</dt><dd>${nf2.format(a.frp)} MW (FRP)${a.risco_fogo != null ? ` · risco ${nf2.format(a.risco_fogo)}` : ""}</dd>` : ""}
         <dt>Coordenadas</dt><dd class="mono">${coord(a.latitude, a.longitude)}</dd>
         <dt>Detecção</dt><dd>${fmtData(a.data_hora_deteccao, true)} <span class="muted">(${relativo(a.data_hora_deteccao)})</span></dd>
         ${a.id_ocorrencia ? `<dt>Ocorrência</dt><dd>#${a.id_ocorrencia} · ${esc(a.orgao_sigla || "")} ${badge(a.nivel_severidade, SEV_LABEL[a.nivel_severidade])}</dd>` : ""}
@@ -287,7 +296,11 @@ function renderResumo(r) {
   const k = r.kpis;
   state.kpis = k;
   animarNumero($("#k-ativos"), k.focos_ativos);
-  $("#k-ativos-sub").textContent = `${nf.format(k.total_alertas)} detecções no filtro`;
+  const pc = r.por_criticidade || {};
+  const ocultos = (pc.fraco || 0) + (pc.ruido_urbano || 0);
+  $("#k-ativos-sub").textContent = state.filtros.apenas_criticos
+    ? `${nf.format(k.total_alertas)} relevantes · ${nf.format(ocultos)} ruído(s) ocultado(s)`
+    : `${nf.format(k.total_alertas)} detecções brutas · ${nf.format(pc.critico || 0)} críticas`;
   animarNumero($("#k-pendentes"), k.alertas_pendentes);
   animarNumero($("#k-ocorrencias"), k.ocorrencias_abertas);
   $("#k-oc-sub").textContent = `${nf.format(k.ocorrencias_concluidas)} concluídas`;
@@ -333,7 +346,7 @@ function renderAlertas(dados) {
         .on("click", () => selecionarAlerta(id, false));
       mk.addTo(grupoMarcadores);
       state.marcadores.set(id, mk);
-    } else if (anterior && (anterior.status_alerta !== a.status_alerta || anterior.nivel_severidade !== a.nivel_severidade)) {
+    } else if (anterior && (anterior.status_alerta !== a.status_alerta || anterior.nivel_severidade !== a.nivel_severidade || anterior.criticidade !== a.criticidade)) {
       m.setIcon(iconeAlerta(a, true));
       if (m.isPopupOpen()) m.setPopupContent(popupHtml(a));
     }
@@ -354,8 +367,8 @@ function renderAlertas(dados) {
       <li data-id="${a.id_alerta}" class="${idsNovos.has(a.id_alerta) ? "novo" : ""} ${state.selecionado === a.id_alerta ? "selected" : ""}">
         <i class="dot ${a.status_alerta === "PENDENTE" ? "dot-pendente" : a.status_alerta === "EM_ATENDIMENTO" ? "dot-atendimento" : "dot-concluido"}"></i>
         <div>
-          <div class="f-title">${esc(a.nome_bioma)} <span class="muted mono">#${a.id_alerta}</span></div>
-          <div class="f-sub">${esc(a.tipo_incidente)} · <span class="mono">${coord(a.latitude, a.longitude)}</span></div>
+          <div class="f-title">${esc(a.nome_bioma)} <span class="muted mono">#${a.id_alerta}</span> ${critBadge(a.criticidade)}</div>
+          <div class="f-sub">${a.municipio ? `${local(a)} · ` : ""}${esc(a.satelite || a.tipo_incidente)}${a.frp != null ? ` · ${nf2.format(a.frp)} MW` : ""} · <span class="mono">${coord(a.latitude, a.longitude)}</span></div>
         </div>
         <div class="f-time">${badge(a.status_alerta, STATUS_LABEL[a.status_alerta])}<div style="margin-top:4px">${relativo(a.data_hora_deteccao)}</div></div>
       </li>`).join("");
@@ -518,7 +531,11 @@ $("#btn-sync").addEventListener("click", async () => {
   try {
     const r = await api(`/sincronizar-inpe?limite=30`, { method: "POST", timeout: 90000 });
     const n = r.novos_alertas_inseridos ?? 0;
-    toast("ok", `Sincronização concluída · ${n} novo(s) alerta(s)`, `Fonte: ${r.fonte}${r.focos_no_arquivo ? ` · ${nf.format(r.focos_no_arquivo)} focos no arquivo do dia` : ""}`);
+    const ci = r.criticidade_inseridos || {};
+    const resumoCrit = r.criticidade_inseridos
+      ? ` · ${ci.critico || 0} crítico(s), ${ci.moderado || 0} moderado(s), ${(ci.fraco || 0) + (ci.ruido_urbano || 0)} ruído/fraco`
+      : "";
+    toast("ok", `Sincronização concluída · ${n} novo(s) alerta(s)`, `Fonte: ${r.fonte}${r.focos_no_arquivo ? ` · ${nf.format(r.focos_no_arquivo)} focos no arquivo do dia` : ""}${resumoCrit}`);
     await atualizar();
   } catch (e) {
     toast("err", "Falha na sincronização", e.message);
@@ -558,6 +575,23 @@ $("#btn-limpar").addEventListener("click", () => {
   $$("#f-status button").forEach((b, i) => b.classList.toggle("active", i === 0));
   aplicarFiltros();
 });
+
+function sincronizarToggleCriticos() {
+  const on = !!state.filtros.apenas_criticos;
+  const b = $("#f-criticos");
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-checked", String(on));
+  $("#legenda-ruido").hidden = on;
+}
+$("#f-criticos").addEventListener("click", () => {
+  state.filtros.apenas_criticos = state.filtros.apenas_criticos ? "" : "true";
+  localStorage.setItem(PREF_CRITICOS, state.filtros.apenas_criticos ? "1" : "0");
+  sincronizarToggleCriticos();
+  toast("info", state.filtros.apenas_criticos ? "Filtro ambiental ativado" : "Exibindo todos os registros brutos do INPE",
+    state.filtros.apenas_criticos ? "Ruído urbano/industrial e anomalias fracas ocultados." : "Inclui ruído urbano e anomalias térmicas fracas.");
+  atualizar();
+});
+sincronizarToggleCriticos();
 
 $("#feed").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-id]");

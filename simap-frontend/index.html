@@ -78,9 +78,16 @@
             <option value="" selected>Todo o histórico</option>
           </select>
         </div>
+        <div class="field">
+          <label><i data-lucide="shield-check"></i>Relevância</label>
+          <button type="button" class="crit-toggle on" id="f-criticos" role="switch" aria-checked="true"
+                  title="Mostra só focos com alta probabilidade de incêndio/desmatamento real (crítico ou moderado). Desmarque para ver todos os registros brutos do INPE, incluindo ruído urbano/industrial e anomalias térmicas fracas.">
+            <span class="sw"><span class="knob"></span></span><b>Apenas Críticos (Ambiental)</b>
+          </button>
+        </div>
         <div class="field grow">
           <label for="f-busca"><i data-lucide="search"></i>Busca</label>
-          <input id="f-busca" type="search" placeholder="Bioma, satélite, #ID ou coordenada (ex.: -15.7, -47.9)" autocomplete="off" />
+          <input id="f-busca" type="search" placeholder="Bioma, município, UF, satélite, #ID ou coordenada (ex.: -15.7, -47.9)" autocomplete="off" />
         </div>
         <button class="btn btn-ghost" id="btn-limpar" type="button" title="Limpar filtros"><i data-lucide="filter-x"></i></button>
       </div>
@@ -116,6 +123,7 @@
               <span><i class="dot dot-pendente"></i>Pendente</span>
               <span><i class="dot dot-atendimento"></i>Em atendimento</span>
               <span><i class="dot dot-concluido"></i>Concluído</span>
+              <span id="legenda-ruido" hidden><i class="dot dot-ruido"></i>Ruído / fraco</span>
             </div>
           </div>
           <div id="mapa"></div>

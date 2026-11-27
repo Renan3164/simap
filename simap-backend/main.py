@@ -10,9 +10,11 @@ import asyncio
 import csv
 import io
 import logging
+import math
 import os
 import random
 import re
+import threading
 import unicodedata
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -233,6 +235,21 @@ def migrar_colunas_faltantes(conn) -> list[str]:
             conn.exec_driver_sql(sql)
             aplicadas.append(sql)
             log.warning("Migração aplicada: %s", sql)
+    # Índices declarados no schema.sql que não existem na tabela antiga
+    existentes = {(r["t"].lower(), r["i"].lower()) for r in linhas(conn, """
+        SELECT DISTINCT TABLE_NAME AS t, INDEX_NAME AS i FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE()
+    """)}
+    for cmd in _comandos_sql():
+        m = re.match(r"CREATE TABLE IF NOT EXISTS\s+(\w+)", cmd, re.I)
+        if not m:
+            continue
+        for nome, cols in re.findall(r"^\s*INDEX\s+(\w+)\s*\(([^)]+)\)", cmd, re.I | re.M):
+            if (m.group(1).lower(), nome.lower()) not in existentes:
+                sql = f"CREATE INDEX `{nome}` ON `{m.group(1)}` ({cols})"
+                conn.exec_driver_sql(sql)
+                aplicadas.append(sql)
+                log.warning("Migração aplicada: %s", sql)
     return aplicadas
 
 
@@ -260,26 +277,191 @@ def garantir_schema_e_seed() -> None:
 # ---------------------------------------------------------------------------
 # Ingestão INPE
 # ---------------------------------------------------------------------------
+def url_csv_inpe(dia) -> str:
+    return f"{INPE_BASE_DIARIO}focos_diario_br_{dia:%Y%m%d}.csv"
+
+
+def baixar_csv_dia(dia) -> Optional[str]:
+    url = url_csv_inpe(dia)
+    try:
+        resp = requests.get(url, timeout=INPE_TIMEOUT, headers={"User-Agent": "SIMAP/2.0"})
+        if resp.status_code == 200 and resp.content:
+            txt = resp.content.decode("utf-8-sig", errors="replace")
+            if "lat" in txt[:300] and "lon" in txt[:300]:
+                return txt
+    except requests.RequestException as e:
+        log.warning("INPE indisponível (%s): %s", url, e)
+    return None
+
+
 def baixar_csv_inpe() -> tuple[Optional[str], Optional[str]]:
     """Baixa o CSV diário mais recente (hoje UTC; se ainda não existir, ontem)."""
     hoje = datetime.now(timezone.utc).date()
     for dia in (hoje, hoje - timedelta(days=1)):
-        url = f"{INPE_BASE_DIARIO}focos_diario_br_{dia:%Y%m%d}.csv"
-        try:
-            resp = requests.get(url, timeout=INPE_TIMEOUT, headers={"User-Agent": "SIMAP/2.0"})
-            if resp.status_code == 200 and resp.content:
-                txt = resp.content.decode("utf-8-sig", errors="replace")
-                if "lat" in txt[:300] and "lon" in txt[:300]:
-                    return txt, url
-        except requests.RequestException as e:
-            log.warning("INPE indisponível (%s): %s", url, e)
+        txt = baixar_csv_dia(dia)
+        if txt:
+            return txt, url_csv_inpe(dia)
     return None, None
 
 
-def parse_focos_inpe(conteudo: str, biomas: dict[str, int]) -> list[dict]:
+# ---------------------------------------------------------------------------
+# Criticidade ambiental (filtro de falsos positivos)
+# ---------------------------------------------------------------------------
+# Colunas reais do CSV diário do INPE:
+#   id, lat, lon, data_hora_gmt, satelite, municipio, estado, pais, municipio_id,
+#   estado_id, pais_id, numero_dias_sem_chuva, precipitacao, risco_fogo, bioma, frp
+# No arquivo diário, risco_fogo / precipitacao / numero_dias_sem_chuva costumam vir
+# vazios (são preenchidos depois pelo INPE) e valores negativos (-999) significam
+# "sem dado". FRP (Fire Radiative Power, MW) vem para quase todos os sensores, mas a
+# escala depende do tamanho do pixel: VIIRS (375 m) mediana ~1,5 MW; GOES (2 km) ~65 MW.
+CRITICIDADES = ("critico", "moderado", "fraco", "ruido_urbano")
+CRITICIDADES_RELEVANTES = ("critico", "moderado")
+
+# (abaixo disto = anomalia fraca, a partir disto = queima intensa) em MW, por família de sensor
+FRP_LIMIARES = {
+    "VIIRS": (1.0, 8.0),
+    "MODIS": (5.0, 30.0),
+    "GOES": (25.0, 150.0),
+    "MSG": (10.0, 60.0),
+    "AVHRR": (3.0, 20.0),
+}
+
+# Áreas urbanas densas (centro lat, lon, raio km): capitais e regiões metropolitanas.
+# Nelas, detecções térmicas costumam ser telhados, asfalto, chaminés e iluminação —
+# não incêndio florestal nem desmatamento.
+CENTROS_URBANOS = [
+    ("São Paulo", -23.550, -46.633, 30), ("Rio de Janeiro", -22.906, -43.197, 25),
+    ("Belo Horizonte", -19.920, -43.938, 18), ("Brasília", -15.794, -47.882, 15),
+    ("Salvador", -12.971, -38.501, 15), ("Fortaleza", -3.732, -38.527, 15),
+    ("Recife", -8.054, -34.881, 15), ("Porto Alegre", -30.035, -51.218, 18),
+    ("Curitiba", -25.429, -49.271, 15), ("Manaus", -3.119, -60.022, 12),
+    ("Belém", -1.456, -48.490, 12), ("Goiânia", -16.686, -49.265, 12),
+    ("Campinas", -22.906, -47.061, 12), ("São Luís", -2.530, -44.303, 10),
+    ("Maceió", -9.666, -35.735, 8), ("Natal", -5.795, -35.209, 9),
+    ("Teresina", -5.089, -42.802, 10), ("João Pessoa", -7.115, -34.864, 8),
+    ("Aracaju", -10.947, -37.073, 8), ("Campo Grande", -20.470, -54.620, 10),
+    ("Cuiabá", -15.601, -56.097, 10), ("Florianópolis", -27.595, -48.548, 10),
+    ("Vitória", -20.315, -40.312, 10), ("Porto Velho", -8.761, -63.900, 7),
+    ("Macapá", 0.035, -51.070, 7), ("Boa Vista", 2.820, -60.672, 7),
+    ("Rio Branco", -9.975, -67.810, 7), ("Palmas", -10.184, -48.333, 6),
+    ("Santos", -23.961, -46.333, 8), ("São José dos Campos", -23.179, -45.887, 8),
+    ("Sorocaba", -23.501, -47.458, 8), ("Ribeirão Preto", -21.177, -47.810, 8),
+    ("Uberlândia", -18.918, -48.277, 8), ("Joinville", -26.304, -48.846, 8),
+    ("Londrina", -23.310, -51.163, 8), ("Juiz de Fora", -21.764, -43.350, 7),
+]
+# Fontes térmicas industriais conhecidas (siderúrgicas, refinarias, polos petroquímicos):
+# são a principal causa de "focos" persistentes que não são queimadas.
+FONTES_INDUSTRIAIS = [
+    ("Polo de Cubatão", -23.870, -46.420, 6), ("CSN Volta Redonda", -22.512, -44.100, 5),
+    ("Usiminas Ipatinga", -19.490, -42.530, 5), ("ArcelorMittal Tubarão", -20.240, -40.230, 5),
+    ("REPLAN Paulínia", -22.720, -47.140, 5), ("REDUC Duque de Caxias", -22.710, -43.270, 5),
+    ("Polo de Camaçari", -12.660, -38.320, 7), ("Gerdau Ouro Branco", -20.520, -43.700, 5),
+    ("Refinaria Abreu e Lima", -8.390, -34.980, 5), ("REPAR Araucária", -25.570, -49.350, 5),
+]
+
+
+def _dist_km(lat1, lon1, lat2, lon2) -> float:
+    dlat = (lat2 - lat1) * 111.32
+    dlon = (lon2 - lon1) * 111.32 * math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot(dlat, dlon)
+
+
+def area_urbana(lat: float, lon: float) -> Optional[str]:
+    for nome, clat, clon, raio in FONTES_INDUSTRIAIS:
+        if _dist_km(lat, lon, clat, clon) <= raio:
+            return f"fonte industrial: {nome}"
+    for nome, clat, clon, raio in CENTROS_URBANOS:
+        if _dist_km(lat, lon, clat, clon) <= raio:
+            return f"área urbana densa: {nome}"
+    return None
+
+
+def familia_sensor(satelite: Optional[str]) -> Optional[str]:
+    s = (satelite or "").upper()
+    if any(x in s for x in ("NOAA-20", "NOAA-21", "NPP", "VIIRS", "SIMULA")):
+        return "VIIRS"
+    if any(x in s for x in ("AQUA", "TERRA", "MODIS")):
+        return "MODIS"
+    if "GOES" in s:
+        return "GOES"
+    if "MSG" in s:
+        return "MSG"
+    if "METOP" in s or re.search(r"NOAA-1\d", s):
+        return "AVHRR"
+    return None
+
+
+def satelite_do_tipo(tipo: Optional[str]) -> Optional[str]:
+    m = re.search(r"\(([^)]+)\)\s*$", tipo or "")
+    return m.group(1).strip() if m else None
+
+
+def _num(v) -> Optional[float]:
+    try:
+        x = float(str(v).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return None if x < 0 or math.isnan(x) else x  # INPE usa -999 para "sem dado"
+
+
+def classificar_foco(lat, lon, satelite=None, frp=None, risco_fogo=None, precipitacao=None,
+                     dias_sem_chuva=None, focos_proximos=None) -> tuple[str, str]:
+    """Devolve (criticidade, motivo). critico/moderado = provável queimada/desmatamento real."""
+    lat, lon = float(lat), float(lon)
+    frp, risco_fogo, precipitacao, dias_sem_chuva = map(_num, (frp, risco_fogo, precipitacao, dias_sem_chuva))
+    fam = familia_sensor(satelite)
+    lim = FRP_LIMIARES.get(fam)
+    motivos = []
+
+    if frp is not None and lim:
+        nivel = 0 if frp < lim[0] else 2 if frp >= lim[1] else 1
+        motivos.append(f"FRP {frp:g} MW ({('fraco', 'médio', 'alto')[nivel]} p/ {fam})")
+    else:
+        nivel = 1
+        motivos.append("sem FRP")
+    if risco_fogo is not None:
+        if risco_fogo >= 0.7:
+            nivel += 1
+            motivos.append(f"risco de fogo {risco_fogo:.2f}")
+        elif risco_fogo <= 0.15:
+            nivel -= 1
+            motivos.append(f"risco de fogo baixo {risco_fogo:.2f}")
+    if precipitacao is not None and precipitacao >= 10:
+        nivel -= 1
+        motivos.append(f"chuva {precipitacao:g} mm")
+    if dias_sem_chuva is not None and dias_sem_chuva >= 20 and risco_fogo is None:
+        nivel += 1
+        motivos.append(f"{int(dias_sem_chuva)} dias sem chuva")
+    # Várias detecções no entorno confirmam que uma anomalia fraca não é ruído isolado,
+    # mas não tornam o foco crítico sozinhas (o GOES redetecta o mesmo pixel a cada 10 min).
+    if nivel <= 0 and focos_proximos and focos_proximos >= 3:
+        nivel = 1
+        motivos.append(f"confirmado por {int(focos_proximos)} detecções vizinhas")
+    nivel = max(0, min(2, nivel))
+
+    urbano = area_urbana(lat, lon)
+    if urbano:
+        if frp is not None and lim and frp >= lim[1] * 2:
+            return "moderado", f"{urbano}, mas intensidade muito alta; " + "; ".join(motivos)
+        return "ruido_urbano", urbano
+    return ("fraco", "moderado", "critico")[nivel], "; ".join(motivos)
+
+
+def _contar_vizinhos(focos: list[dict], passo: float = 0.05) -> None:
+    """Detecções no raio de ~5 km (grade 3x3 de 0,05°) no mesmo arquivo: frente de fogo ativa."""
+    grade: dict[tuple[int, int], int] = {}
+    for f in focos:
+        c = (int(math.floor(f["lat"] / passo)), int(math.floor(f["lon"] / passo)))
+        grade[c] = grade.get(c, 0) + 1
+    for f in focos:
+        i, j = int(math.floor(f["lat"] / passo)), int(math.floor(f["lon"] / passo))
+        f["focos_proximos"] = sum(grade.get((i + di, j + dj), 0) for di in (-1, 0, 1) for dj in (-1, 0, 1)) - 1
+
+
+def ler_csv_inpe(conteudo: str) -> list[dict]:
+    """Todas as linhas válidas do CSV, com os campos reais do INPE."""
     focos, vistos = [], set()
-    leitor = csv.DictReader(io.StringIO(conteudo))
-    for bruto in leitor:
+    for bruto in csv.DictReader(io.StringIO(conteudo)):
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in bruto.items()}
         try:
             lat = float(row.get("lat", ""))
@@ -290,27 +472,52 @@ def parse_focos_inpe(conteudo: str, biomas: dict[str, int]) -> list[dict]:
             continue
         if not (-34.5 <= lat <= 6.0 and -74.5 <= lon <= -28.0):
             continue
-        chave = normalizar(row.get("bioma", "")) or bioma_por_coordenada(lat, lon)
-        id_bioma = biomas.get(chave) if chave else None
-        if id_bioma is None:
-            continue
         ident = (dt, round(lat, 4), round(lon, 4))
         if ident in vistos:
             continue
         vistos.add(ident)
-        satelite = row.get("satelite") or "INPE"
+        dias = _num(row.get("numero_dias_sem_chuva"))
         focos.append({
-            "id_bioma": id_bioma, "chave_bioma": chave, "data": dt,
-            "lat": round(lat, 6), "lon": round(lon, 6),
-            "tipo": f"Foco de Calor ({satelite})"[:100],
+            "data": dt, "lat": round(lat, 6), "lon": round(lon, 6),
+            "bioma_csv": row.get("bioma", ""),
+            "satelite": (row.get("satelite") or "INPE")[:40],
+            "municipio": (row.get("municipio") or None) and row["municipio"][:120],
+            "estado": (row.get("estado") or None) and row["estado"][:60],
+            "frp": _num(row.get("frp")),
+            "risco_fogo": _num(row.get("risco_fogo")),
+            "precipitacao": _num(row.get("precipitacao")),
+            "dias_sem_chuva": int(dias) if dias is not None else None,
         })
+    _contar_vizinhos(focos)
+    return focos
+
+
+def _aplicar_classificacao(f: dict) -> dict:
+    f["criticidade"], motivo = classificar_foco(
+        f["lat"], f["lon"], f.get("satelite"), f.get("frp"), f.get("risco_fogo"),
+        f.get("precipitacao"), f.get("dias_sem_chuva"), f.get("focos_proximos"))
+    f["motivo_criticidade"] = motivo[:255]
+    return f
+
+
+def parse_focos_inpe(conteudo: str, biomas: dict[str, int]) -> list[dict]:
+    focos = []
+    for f in ler_csv_inpe(conteudo):
+        chave = normalizar(f["bioma_csv"]) or bioma_por_coordenada(f["lat"], f["lon"])
+        id_bioma = biomas.get(chave) if chave else None
+        if id_bioma is None:
+            continue
+        f.update(id_bioma=id_bioma, chave_bioma=chave, tipo=f"Foco de Calor ({f['satelite']})"[:100])
+        focos.append(_aplicar_classificacao(f))
     return focos
 
 
 def selecionar_diverso(focos: list[dict], limite: int) -> list[dict]:
-    """Mais recentes primeiro, alternando entre biomas para cobrir o país todo."""
+    """Prioriza focos relevantes (crítico > moderado > fraco > ruído) e, dentro de cada nível,
+    os mais recentes, alternando entre biomas para cobrir o país todo."""
+    ordem = {c: i for i, c in enumerate(CRITICIDADES)}
     por_bioma: dict[int, list[dict]] = {}
-    for f in sorted(focos, key=lambda f: f["data"], reverse=True):
+    for f in sorted(focos, key=lambda f: (ordem.get(f.get("criticidade"), 9), -f["data"].timestamp())):
         por_bioma.setdefault(f["id_bioma"], []).append(f)
     filas = list(por_bioma.values())
     escolhidos = []
@@ -341,7 +548,8 @@ def remover_existentes(conn, focos: list[dict]) -> list[dict]:
 
 
 def gerar_focos_contingencia(biomas: dict[str, int], quantidade: int) -> list[dict]:
-    """Focos dinâmicos (timestamp atual) dentro dos polígonos reais dos biomas."""
+    """Focos dinâmicos (timestamp atual) dentro dos polígonos reais dos biomas,
+    com FRP sintético na escala do VIIRS para passar pela mesma classificação."""
     chaves = [c for c in PESO_SIMULACAO if c in biomas]
     pesos = [PESO_SIMULACAO[c] for c in chaves]
     agora = agora_utc()
@@ -349,11 +557,14 @@ def gerar_focos_contingencia(biomas: dict[str, int], quantidade: int) -> list[di
     for _ in range(quantidade):
         chave = random.choices(chaves, weights=pesos)[0]
         lat, lon = ponto_aleatorio(chave)
-        focos.append({
+        focos.append(_aplicar_classificacao({
             "id_bioma": biomas[chave], "chave_bioma": chave,
             "data": agora - timedelta(seconds=random.randint(0, 600)),
             "lat": lat, "lon": lon, "tipo": "Foco de Calor (Simulação SIMAP)",
-        })
+            "satelite": "SIMULACAO", "municipio": None, "estado": None,
+            "frp": round(random.lognormvariate(0.6, 1.1), 2),
+            "risco_fogo": None, "precipitacao": None, "dias_sem_chuva": None, "focos_proximos": 0,
+        }))
     return focos
 
 
@@ -362,10 +573,18 @@ def inserir_focos(conn, focos: list[dict]) -> int:
         return 0
     conn.execute(text("""
         INSERT INTO satelite_alerta_inpe
-            (id_bioma, data_hora_deteccao, latitude, longitude, tipo_incidente, status_alerta)
-        VALUES (:id_bioma, :data, :lat, :lon, :tipo, 'PENDENTE')
+            (id_bioma, data_hora_deteccao, latitude, longitude, tipo_incidente, status_alerta,
+             satelite, municipio, estado, frp, risco_fogo, precipitacao, dias_sem_chuva,
+             focos_proximos, criticidade, motivo_criticidade)
+        VALUES (:id_bioma, :data, :lat, :lon, :tipo, 'PENDENTE',
+                :satelite, :municipio, :estado, :frp, :risco_fogo, :precipitacao, :dias_sem_chuva,
+                :focos_proximos, :criticidade, :motivo_criticidade)
     """), focos)
     return len(focos)
+
+
+def _contagem_criticidade(focos: list[dict]) -> dict:
+    return {c: sum(1 for f in focos if f.get("criticidade") == c) for c in CRITICIDADES}
 
 
 def executar_sincronizacao(limite: int = 30, fonte: str = "auto") -> dict:
@@ -384,7 +603,9 @@ def executar_sincronizacao(limite: int = 30, fonte: str = "auto") -> dict:
                 "fonte": "INPE - Programa Queimadas (CSV diário)",
                 "url": url,
                 "focos_no_arquivo": len(todos),
+                "criticidade_no_arquivo": _contagem_criticidade(todos),
                 "novos_alertas_inseridos": inseridos,
+                "criticidade_inseridos": _contagem_criticidade(escolhidos),
                 "sincronizado_em": agora_utc().isoformat() + "Z",
             }
         if fonte == "inpe":
@@ -396,8 +617,107 @@ def executar_sincronizacao(limite: int = 30, fonte: str = "auto") -> dict:
             "fonte": "Simulação SIMAP (INPE indisponível)" if fonte == "auto" else "Simulação SIMAP",
             "url": None,
             "novos_alertas_inseridos": inseridos,
+            "criticidade_inseridos": _contagem_criticidade(focos),
             "sincronizado_em": agora_utc().isoformat() + "Z",
         }
+
+
+# ---------------------------------------------------------------------------
+# Reclassificação dos alertas já salvos
+# ---------------------------------------------------------------------------
+_reclassificando = threading.Lock()
+
+
+def _complementar_com_csv(rows: list[dict], max_dias: int = 4) -> int:
+    """Preenche FRP / satélite / município dos alertas antigos casando (data, lat, lon)
+    com os CSVs diários do INPE (só para os dias que ainda estão no servidor)."""
+    faltando = [r for r in rows if r["frp"] is None and r["satelite"] and r["satelite"] != "SIMULACAO"]
+    dias = sorted({r["data_hora_deteccao"].date() for r in faltando}, reverse=True)[:max_dias]
+    preenchidos = 0
+    for dia in dias:
+        txt = baixar_csv_dia(dia)
+        if not txt:
+            continue
+        idx = {(f["data"], round(f["lat"], 4), round(f["lon"], 4)): f for f in ler_csv_inpe(txt)}
+        for r in faltando:
+            f = idx.get((r["data_hora_deteccao"], round(float(r["latitude"]), 4), round(float(r["longitude"]), 4)))
+            if f:
+                for k in ("satelite", "municipio", "estado", "frp", "risco_fogo", "precipitacao",
+                          "dias_sem_chuva", "focos_proximos"):
+                    if r.get(k) is None:
+                        r[k] = f[k]
+                r["_complementado"] = True
+                preenchidos += 1
+    return preenchidos
+
+
+def reclassificar_alertas(complementar_inpe: bool = True) -> dict:
+    """Recalcula criticidade de todos os alertas (idempotente, não apaga nada)."""
+    if not _reclassificando.acquire(blocking=False):
+        return {"status": "em_andamento"}
+    try:
+        with leitura() as conn:
+            rows = linhas(conn, """
+                SELECT id_alerta, data_hora_deteccao, latitude, longitude, tipo_incidente,
+                       satelite, municipio, estado, frp, risco_fogo, precipitacao, dias_sem_chuva,
+                       focos_proximos, criticidade, motivo_criticidade
+                FROM satelite_alerta_inpe
+            """)
+        for r in rows:
+            r["_sat_original"] = r["satelite"]
+            r["satelite"] = r["satelite"] or satelite_do_tipo(r["tipo_incidente"])
+            if r["satelite"] and "SIMULA" in r["satelite"].upper():
+                r["satelite"] = "SIMULACAO"
+        complementados = _complementar_com_csv(rows) if complementar_inpe else 0
+
+        mudancas = []
+        for r in rows:
+            crit, motivo = classificar_foco(r["latitude"], r["longitude"], r["satelite"], r["frp"],
+                                            r["risco_fogo"], r["precipitacao"], r["dias_sem_chuva"],
+                                            r["focos_proximos"])
+            novo = {"id": r["id_alerta"], "crit": crit, "motivo": motivo[:255],
+                    "sat": (r["satelite"] or None) and r["satelite"][:40],
+                    "mun": r["municipio"], "uf": r["estado"],
+                    "frp": r["frp"], "risco": r["risco_fogo"], "prec": r["precipitacao"],
+                    "dias": r["dias_sem_chuva"], "viz": r["focos_proximos"]}
+            if ((crit, novo["motivo"]) != (r["criticidade"], r["motivo_criticidade"])
+                    or r.get("_complementado") or r["_sat_original"] != novo["sat"]):
+                mudancas.append(novo)
+
+        if mudancas:
+            with transacao() as conn:
+                conn.exec_driver_sql("""
+                    CREATE TEMPORARY TABLE IF NOT EXISTS tmp_reclass (
+                      id INT PRIMARY KEY, crit VARCHAR(20), motivo VARCHAR(255), sat VARCHAR(40),
+                      mun VARCHAR(120), uf VARCHAR(60), frp DECIMAL(10,2), risco DECIMAL(5,2),
+                      prec DECIMAL(8,2), dias INT, viz INT)
+                """)
+                conn.exec_driver_sql("DELETE FROM tmp_reclass")
+                for i in range(0, len(mudancas), 1000):
+                    conn.execute(text("""
+                        INSERT INTO tmp_reclass (id, crit, motivo, sat, mun, uf, frp, risco, prec, dias, viz)
+                        VALUES (:id, :crit, :motivo, :sat, :mun, :uf, :frp, :risco, :prec, :dias, :viz)
+                    """), mudancas[i:i + 1000])
+                conn.exec_driver_sql("""
+                    UPDATE satelite_alerta_inpe a JOIN tmp_reclass t ON t.id = a.id_alerta
+                    SET a.criticidade = t.crit, a.motivo_criticidade = t.motivo,
+                        a.satelite = COALESCE(a.satelite, t.sat), a.municipio = COALESCE(a.municipio, t.mun),
+                        a.estado = COALESCE(a.estado, t.uf), a.frp = COALESCE(a.frp, t.frp),
+                        a.risco_fogo = COALESCE(a.risco_fogo, t.risco),
+                        a.precipitacao = COALESCE(a.precipitacao, t.prec),
+                        a.dias_sem_chuva = COALESCE(a.dias_sem_chuva, t.dias),
+                        a.focos_proximos = COALESCE(a.focos_proximos, t.viz)
+                """)
+                conn.exec_driver_sql("DROP TEMPORARY TABLE IF EXISTS tmp_reclass")
+        with leitura() as conn:
+            contagem = {r["c"] or "sem_classificacao": int(r["n"]) for r in linhas(
+                conn, "SELECT criticidade AS c, COUNT(*) AS n FROM satelite_alerta_inpe GROUP BY criticidade")}
+        resultado = {"status": "ok", "alertas": len(rows), "atualizados": len(mudancas),
+                     "complementados_com_csv_inpe": complementados, "por_criticidade": contagem}
+        log.info("Reclassificação: %s", resultado)
+        return resultado
+    finally:
+        _reclassificando.release()
 
 
 async def _loop_auto_sync():
@@ -420,12 +740,22 @@ async def lifespan(_app: FastAPI):
     except Exception as e:
         log.error("Bootstrap do schema falhou (API segue no ar): %s", e)
     tarefa = asyncio.create_task(_loop_auto_sync()) if AUTO_SYNC_MINUTOS > 0 else None
+    # Reclassifica os alertas já salvos em segundo plano (não atrasa o startup)
+    reclass = asyncio.create_task(asyncio.to_thread(_reclassificar_seguro))
     yield
-    if tarefa:
-        tarefa.cancel()
+    for t in (tarefa, reclass):
+        if t:
+            t.cancel()
 
 
-app = FastAPI(title="SIMAP - Integração INPE", version="2.0", lifespan=lifespan)
+def _reclassificar_seguro():
+    try:
+        reclassificar_alertas(True)
+    except Exception as e:
+        log.error("Reclassificação de alertas falhou: %s", e)
+
+
+app = FastAPI(title="SIMAP - Integração INPE", version="2.1", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -461,7 +791,7 @@ def migrar():
 
 @app.get("/")
 def status_api():
-    return {"sistema": "SIMAP", "versao": "2.0", "status": "Online", "fonte": "INPE - Programa Queimadas"}
+    return {"sistema": "SIMAP", "versao": "2.1", "status": "Online", "fonte": "INPE - Programa Queimadas"}
 
 
 @app.get("/health")
@@ -495,8 +825,17 @@ def sincronizar_dados_inpe(
 # Filtros compartilhados (alertas + dashboard)
 # ---------------------------------------------------------------------------
 def filtros_alerta(id_bioma: Optional[int], status: Optional[str], busca: Optional[str],
-                   horas: Optional[int]) -> tuple[str, dict]:
+                   horas: Optional[int], apenas_criticos: bool = False,
+                   criticidade: Optional[str] = None) -> tuple[str, dict]:
     cond, params = ["1=1"], {}
+    if apenas_criticos:
+        # Alertas ainda não classificados contam como relevantes (não somem do painel)
+        cond.append("COALESCE(a.criticidade, 'moderado') IN ('critico', 'moderado')")
+    if criticidade:
+        valores = [c.strip().lower() for c in criticidade.split(",") if c.strip().lower() in CRITICIDADES]
+        if valores:
+            cond.append("a.criticidade IN (" + ", ".join(f":crit{i}" for i in range(len(valores))) + ")")
+            params.update({f"crit{i}": v for i, v in enumerate(valores)})
     if id_bioma:
         cond.append("a.id_bioma = :id_bioma")
         params["id_bioma"] = id_bioma
@@ -521,7 +860,9 @@ def filtros_alerta(id_bioma: Optional[int], status: Optional[str], busca: Option
             cond.append("(CAST(a.latitude AS CHAR) LIKE :coord OR CAST(a.longitude AS CHAR) LIKE :coord)")
             params["coord"] = b.replace(",", ".") + "%"
         else:
-            cond.append("(b.nome_bioma LIKE :txt OR a.tipo_incidente LIKE :txt OR a.status_alerta LIKE :txt)")
+            cond.append("(b.nome_bioma LIKE :txt OR a.tipo_incidente LIKE :txt OR a.status_alerta LIKE :txt"
+                        " OR a.municipio LIKE :txt OR a.estado LIKE :txt OR a.satelite LIKE :txt"
+                        " OR a.criticidade LIKE :txt)")
             params["txt"] = f"%{b}%"
     return " AND ".join(cond), params
 
@@ -542,8 +883,11 @@ def listar_alertas(
     busca: Optional[str] = None,
     horas: Optional[int] = Query(None, ge=1, le=24 * 365),
     limite: int = Query(300, ge=1, le=2000),
+    apenas_criticos: bool = Query(False, description="Só focos com alta probabilidade de incêndio/desmatamento "
+                                                    "(criticidade critico ou moderado; exclui ruído urbano e anomalias fracas)"),
+    criticidade: Optional[str] = Query(None, description="Lista separada por vírgula: critico,moderado,fraco,ruido_urbano"),
 ):
-    where, params = filtros_alerta(id_bioma, status, busca, horas)
+    where, params = filtros_alerta(id_bioma, status, busca, horas, apenas_criticos, criticidade)
     with leitura() as conn:
         total = escalar(conn, f"""
             SELECT COUNT(*) FROM satelite_alerta_inpe a
@@ -552,6 +896,8 @@ def listar_alertas(
         resultados = linhas(conn, f"""
             SELECT a.id_alerta, a.id_bioma, b.nome_bioma, a.data_hora_deteccao,
                    a.latitude, a.longitude, a.tipo_incidente, a.status_alerta,
+                   a.satelite, a.municipio, a.estado, a.frp, a.risco_fogo, a.precipitacao,
+                   a.dias_sem_chuva, a.focos_proximos, a.criticidade, a.motivo_criticidade,
                    o.id_ocorrencia, o.nivel_severidade, o.status_ocorrencia,
                    org.sigla AS orgao_sigla
             FROM satelite_alerta_inpe a
@@ -564,6 +910,11 @@ def listar_alertas(
             LIMIT {int(limite)}
         """, **params)
     return {"total": total, "exibidos": len(resultados), "alertas": limpar(resultados)}
+
+
+@app.post("/alertas/reclassificar")
+def reclassificar(complementar_inpe: bool = Query(True, description="Buscar FRP/satélite nos CSVs do INPE")):
+    return reclassificar_alertas(complementar_inpe)
 
 
 @app.patch("/alertas/{id_alerta}/status")
@@ -587,8 +938,10 @@ def dashboard_resumo(
     busca: Optional[str] = None,
     horas: Optional[int] = Query(None, ge=1, le=24 * 365),
     granularidade: str = Query("hora", pattern="^(hora|dia)$"),
+    apenas_criticos: bool = False,
+    criticidade: Optional[str] = None,
 ):
-    where, params = filtros_alerta(id_bioma, status, busca, horas)
+    where, params = filtros_alerta(id_bioma, status, busca, horas, apenas_criticos, criticidade)
     base = f"FROM satelite_alerta_inpe a JOIN regiao_bioma b ON a.id_bioma = b.id_bioma WHERE {where}"
     filtro_bioma_oc = "AND a.id_bioma = :id_bioma" if id_bioma else ""
 
@@ -642,7 +995,7 @@ def dashboard_resumo(
             fim_bucket = agora.replace(hour=0, minute=0, second=0)
             buckets = [fim_bucket - timedelta(days=d) for d in range(29, -1, -1)]
             fmt, fmt_py = "%Y-%m-%d", "%Y-%m-%d"
-        where_serie, params_serie = filtros_alerta(id_bioma, status, busca, None)
+        where_serie, params_serie = filtros_alerta(id_bioma, status, busca, None, apenas_criticos, criticidade)
         serie_rows = linhas(conn, f"""
             SELECT DATE_FORMAT(a.data_hora_deteccao, :fmt) AS bucket, COUNT(*) AS total
             FROM satelite_alerta_inpe a JOIN regiao_bioma b ON a.id_bioma = b.id_bioma
@@ -653,6 +1006,17 @@ def dashboard_resumo(
         serie = [{"periodo": b.isoformat() + "Z", "total": contagem.get(b.strftime(fmt_py), 0)} for b in buckets]
 
         ultima = escalar(conn, "SELECT MAX(data_hora_deteccao) FROM satelite_alerta_inpe")
+
+        # Distribuição por criticidade com os demais filtros, mas SEM o filtro de criticidade,
+        # para o painel mostrar quanto ruído foi descartado.
+        where_crit, params_crit = filtros_alerta(id_bioma, status, busca, horas)
+        por_criticidade = {c: 0 for c in CRITICIDADES}
+        for r in linhas(conn, f"""
+            SELECT COALESCE(a.criticidade, 'moderado') AS c, COUNT(*) AS n
+            FROM satelite_alerta_inpe a JOIN regiao_bioma b ON a.id_bioma = b.id_bioma
+            WHERE {where_crit} GROUP BY 1
+        """, **params_crit):
+            por_criticidade[r["c"]] = por_criticidade.get(r["c"], 0) + int(r["n"])
 
     total_alertas = sum(por_status.values())
     return {
@@ -670,6 +1034,8 @@ def dashboard_resumo(
             "area_total_afetada_ha": float(area or 0),
         },
         "por_status": por_status,
+        "por_criticidade": por_criticidade,
+        "filtro_apenas_criticos": apenas_criticos,
         "por_bioma": limpar(por_bioma),
         "serie_temporal": {"granularidade": granularidade, "pontos": serie},
         "ultima_deteccao": serializar(ultima),
