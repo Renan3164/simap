@@ -50,6 +50,7 @@
     <button class="tab active" data-tab="monitor" role="tab"><i data-lucide="radar"></i>Monitoramento &amp; Mapa</button>
     <button class="tab" data-tab="ocorrencias" role="tab"><i data-lucide="siren"></i>Ocorrências &amp; Despacho <span class="tab-badge" id="badge-oc">0</span></button>
     <button class="tab" data-tab="inspecoes" role="tab"><i data-lucide="clipboard-check"></i>Inspeções</button>
+    <button class="tab" data-tab="teoria" role="tab"><i data-lucide="presentation"></i>Base Teórica</button>
   </nav>
 
   <main>
@@ -261,6 +262,137 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- ===================== ABA 4: BASE TEÓRICA (apresentação) ===================== -->
+    <section class="panel" id="tab-teoria" aria-roledescription="apresentação" aria-label="Base Teórica do SIMAP">
+      <div class="deck glass">
+        <div class="deck-stage">
+
+          <!-- Slide 1 -->
+          <article class="slide active" data-titulo="Contexto e objetivo" aria-roledescription="slide">
+            <header class="slide-head"><span class="slide-kicker">01 · Contexto</span><h2>Do foco de calor à resposta em campo</h2></header>
+            <div class="slide-cols">
+              <div>
+                <h3><i data-lucide="satellite"></i>Contexto</h3>
+                <ul class="slide-list">
+                  <li>O <b>INPE (Programa Queimadas)</b> publica milhares de focos de calor por dia, detectados por satélites (VIIRS, MODIS, GOES…).</li>
+                  <li>Os dados chegam brutos: cada pixel quente vira um registro, sem triagem nem vínculo com quem vai atender.</li>
+                </ul>
+                <h3><i data-lucide="target"></i>Objetivo do SIMAP</h3>
+                <ul class="slide-list">
+                  <li>Centralizar os alertas num <b>painel georreferenciado</b> e priorizar o que é queimada ou desmatamento real.</li>
+                  <li>Registrar o ciclo completo: <b>alerta → ocorrência → despacho → inspeção</b>, com a área afetada.</li>
+                </ul>
+              </div>
+              <div class="slide-box">
+                <h3><i data-lucide="shield-check"></i>Filtro de ruído térmico/urbano</h3>
+                <p class="muted">Cada foco recebe uma <b>criticidade</b> calculada com os dados reais do CSV:</p>
+                <ul class="slide-list tight">
+                  <li><b>FRP</b> (intensidade, MW) com limiares por sensor: a escala do VIIRS (~1,5 MW) é diferente da do GOES (~65 MW).</li>
+                  <li>Risco de fogo, chuva e dias secos, quando o INPE os informa.</li>
+                  <li>Detecções vizinhas confirmam anomalias fracas.</li>
+                  <li>Raio de <b>áreas urbanas densas</b> e <b>fontes industriais</b> (ex.: Praça da Sé, refinarias, siderúrgicas).</li>
+                </ul>
+                <div class="crit-scale">
+                  <span class="badge b-crit-critico">Crítico</span><span class="badge b-crit-moderado">Moderado</span>
+                  <span class="badge b-crit-fraco">Anomalia fraca</span><span class="badge b-crit-ruido_urbano">Ruído urbano</span>
+                </div>
+                <p class="muted small">"Apenas Críticos (Ambiental)" mostra crítico + moderado; os registros brutos continuam disponíveis.</p>
+              </div>
+            </div>
+          </article>
+
+          <!-- Slide 2 -->
+          <article class="slide" data-titulo="Arquitetura" aria-roledescription="slide">
+            <header class="slide-head"><span class="slide-kicker">02 · Arquitetura</span><h2>Três camadas, uma fonte de dados oficial</h2></header>
+            <div class="arch">
+              <div class="arch-node"><i data-lucide="satellite-dish"></i><b>INPE</b><small>CSV diário de focos<br>dataserver-coids.inpe.br</small></div>
+              <div class="arch-arrow"><span>HTTPS · a cada 10 min<br>ou "Sincronizar Agora"</span></div>
+              <div class="arch-node accent"><i data-lucide="server"></i><b>FastAPI · Render</b><small>Ingestão, classificação,<br>regras de negócio, REST/JSON</small></div>
+              <div class="arch-arrow"><span>SQLAlchemy + PyMySQL<br>pool com pre-ping</span></div>
+              <div class="arch-node"><i data-lucide="database"></i><b>MySQL · Railway</b><small>6 tabelas relacionais<br>InnoDB · FKs · utf8mb4</small></div>
+            </div>
+            <div class="arch-front">
+              <div class="arch-node"><i data-lucide="monitor-smartphone"></i><b>Front-end · Netlify</b><small>HTML + JS puro, Leaflet (mapa), Chart.js (gráficos)</small></div>
+              <div class="arch-arrow up"><span>fetch → GET/POST/PATCH · CORS</span></div>
+            </div>
+            <div class="slide-cols three">
+              <div class="slide-box"><h3><i data-lucide="refresh-cw"></i>Tempo real</h3><p>O painel consulta a API a cada <b>15 s</b> (modo AO VIVO). Só os marcadores novos ou alterados são redesenhados, e os novos piscam no mapa e no feed.</p></div>
+              <div class="slide-box"><h3><i data-lucide="timer"></i>Sincronização</h3><p>O back-end baixa o CSV do INPE a cada <b>10 min</b>, remove duplicados (data + coordenada) e prioriza os focos mais relevantes.</p></div>
+              <div class="slide-box"><h3><i data-lucide="life-buoy"></i>Resiliência</h3><p>Se o INPE estiver fora do ar, entra a simulação de contingência. O schema é criado e migrado sozinho no startup, sem apagar dados.</p></div>
+            </div>
+          </article>
+
+          <!-- Slide 3 -->
+          <article class="slide" data-titulo="Modelagem relacional" aria-roledescription="slide">
+            <header class="slide-head"><span class="slide-kicker">03 · Banco de dados</span><h2>Modelo relacional em 3FN: 6 tabelas</h2></header>
+            <div class="er">
+              <div class="er-col">
+                <div class="er-table"><h4>regiao_bioma</h4><ul><li class="pk">id_bioma</li><li>nome_bioma</li><li>area_total_km2</li><li>estado_predominante</li></ul></div>
+                <div class="er-rel">1 : N ↓</div>
+                <div class="er-table hl"><h4>satelite_alerta_inpe</h4><ul><li class="pk">id_alerta</li><li class="fk">id_bioma</li><li>data_hora_deteccao</li><li>latitude · longitude</li><li>tipo_incidente · status_alerta</li><li>frp · criticidade …</li></ul></div>
+              </div>
+              <div class="er-col">
+                <div class="er-table"><h4>orgao_fiscalizacao</h4><ul><li class="pk">id_orgao</li><li>nome_orgao · sigla</li><li>esfera_atuacao</li><li>telefone_contato</li></ul></div>
+                <div class="er-rel">1 : N ↓</div>
+                <div class="er-table"><h4>equipe_campo</h4><ul><li class="pk">id_equipe</li><li class="fk">id_orgao</li><li>nome_equipe</li><li>lider_responsavel</li><li>status_disponibilidade</li></ul></div>
+              </div>
+              <div class="er-col">
+                <div class="er-table hl"><h4>ocorrencia</h4><ul><li class="pk">id_ocorrencia</li><li class="fk">id_alerta</li><li class="fk">id_orgao</li><li>data_abertura</li><li>nivel_severidade</li><li>status_ocorrencia</li></ul></div>
+                <div class="er-rel">1 : N ↓</div>
+                <div class="er-table"><h4>inspecao</h4><ul><li class="pk">id_inspecao</li><li class="fk">id_ocorrencia</li><li class="fk">id_equipe</li><li>data_inspecao</li><li>relatorio_campo</li><li>area_afetada_ha</li></ul></div>
+              </div>
+            </div>
+            <div class="slide-cols three nf">
+              <div class="slide-box"><h3>1FN</h3><p>Atributos atômicos: latitude e longitude em colunas próprias, e nenhum grupo repetido.</p></div>
+              <div class="slide-box"><h3>2FN</h3><p>Chaves primárias simples (AUTO_INCREMENT): todo atributo depende da chave inteira.</p></div>
+              <div class="slide-box"><h3>3FN</h3><p>Sem dependências transitivas: o nome do órgão fica só em <code>orgao_fiscalizacao</code>, e a equipe referencia o órgão por <code>id_orgao</code>.</p></div>
+            </div>
+            <p class="muted small legend-er"><span class="pk">PK</span> chave primária · <span class="fk">FK</span> chave estrangeira. <code>municipio</code>/<code>estado</code> do alerta são cópia literal do CSV do INPE (rastreabilidade da fonte); numa 3FN estrita iriam para uma tabela de municípios.</p>
+          </article>
+
+          <!-- Slide 4 -->
+          <article class="slide" data-titulo="Fluxo operacional" aria-roledescription="slide">
+            <header class="slide-head"><span class="slide-kicker">04 · Operação</span><h2>Fluxo operacional e regras de negócio</h2></header>
+            <ol class="flow">
+              <li><span class="flow-n">1</span><b>Alerta</b><small>Foco do INPE gravado como <code>PENDENTE</code> e classificado por criticidade.</small></li>
+              <li><span class="flow-n">2</span><b>Ocorrência</b><small>O operador abre a ocorrência e escolhe órgão e severidade. O alerta passa a <code>EM_ATENDIMENTO</code>.</small></li>
+              <li><span class="flow-n">3</span><b>Despacho</b><small>Equipe opcional, do mesmo órgão, que fica <code>EM_MISSAO</code>.</small></li>
+              <li><span class="flow-n">4</span><b>Inspeção</b><small>Laudo de campo + área afetada (ha). Pode encerrar a ocorrência.</small></li>
+              <li><span class="flow-n">5</span><b>Encerramento</b><small>Ocorrência e alerta <code>CONCLUIDO</code>, e a equipe volta a <code>DISPONIVEL</code>.</small></li>
+            </ol>
+            <div class="slide-cols">
+              <div class="slide-box">
+                <h3><i data-lucide="scale"></i>Regras de negócio (validadas na API)</h3>
+                <ul class="slide-list tight">
+                  <li>Um alerta só pode ter <b>uma ocorrência aberta</b> por vez (HTTP 409).</li>
+                  <li>A equipe precisa <b>pertencer ao órgão</b> escolhido (422) e estar <b>disponível</b> (409).</li>
+                  <li>Não é possível registrar inspeção em ocorrência <b>já encerrada</b> (409).</li>
+                  <li>Abertura, despacho e encerramento rodam numa <b>única transação</b> com <code>SELECT … FOR UPDATE</code>, que evita despachar a mesma equipe duas vezes.</li>
+                </ul>
+              </div>
+              <div class="slide-box">
+                <h3><i data-lucide="land-plot"></i>Área afetada e indicadores</h3>
+                <ul class="slide-list tight">
+                  <li><code>area_afetada_ha</code> é informada no laudo (≥ 0, 2 casas decimais).</li>
+                  <li>O KPI "Área total afetada" soma as inspeções, respeitando o filtro de bioma.</li>
+                  <li>Uma ocorrência pode ter várias inspeções, e a área dela é a soma de todas.</li>
+                  <li>Severidade da ocorrência: Baixo · Médio · Alto · Crítico.</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <footer class="deck-nav">
+          <button class="btn btn-ghost" id="slide-ant" type="button"><i data-lucide="chevron-left"></i>Anterior</button>
+          <div class="deck-dots" id="slide-dots" role="tablist" aria-label="Slides"></div>
+          <span class="deck-count mono" id="slide-count" aria-live="polite">1 / 4</span>
+          <button class="btn btn-primary" id="slide-prox" type="button">Próximo<i data-lucide="chevron-right"></i></button>
+        </footer>
+      </div>
+      <p class="muted small deck-hint">Use ← → para navegar · Home/End para o primeiro/último slide</p>
     </section>
   </main>
 

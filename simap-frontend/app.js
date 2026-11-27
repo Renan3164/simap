@@ -612,7 +612,42 @@ $$(".tab").forEach((t) => t.addEventListener("click", () => {
   irParaAba(t.dataset.tab);
   history.replaceState(null, "", t.dataset.tab === "monitor" ? location.pathname + location.search : `#${t.dataset.tab}`);
 }));
-if (["ocorrencias", "inspecoes"].includes(location.hash.slice(1))) irParaAba(location.hash.slice(1));
+/* ---------------------------------------------------------------------
+   Base Teórica: slides com Anterior/Próximo, pontos e teclado
+   --------------------------------------------------------------------- */
+const slides = $$("#tab-teoria .slide");
+let slideAtual = 0;
+$("#slide-dots").innerHTML = slides.map((s, i) =>
+  `<button type="button" role="tab" data-i="${i}" title="${esc(s.dataset.titulo)}" aria-label="Slide ${i + 1}: ${esc(s.dataset.titulo)}"></button>`).join("");
+function irParaSlide(i) {
+  slideAtual = Math.max(0, Math.min(slides.length - 1, i));
+  slides.forEach((s, j) => { s.classList.toggle("active", j === slideAtual); s.setAttribute("aria-hidden", String(j !== slideAtual)); });
+  $$("#slide-dots button").forEach((b, j) => { b.classList.toggle("active", j === slideAtual); b.setAttribute("aria-selected", String(j === slideAtual)); });
+  $("#slide-count").textContent = `${slideAtual + 1} / ${slides.length}`;
+  $("#slide-ant").disabled = slideAtual === 0;
+  $("#slide-prox").disabled = slideAtual === slides.length - 1;
+}
+$("#slide-ant").addEventListener("click", () => irParaSlide(slideAtual - 1));
+$("#slide-prox").addEventListener("click", () => irParaSlide(slideAtual + 1));
+$("#slide-dots").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) irParaSlide(Number(b.dataset.i)); });
+document.addEventListener("keydown", (e) => {
+  if (state.tab !== "teoria" || !$("#modal-oc").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+  const destino = { ArrowRight: slideAtual + 1, PageDown: slideAtual + 1, ArrowLeft: slideAtual - 1, PageUp: slideAtual - 1,
+                    Home: 0, End: slides.length - 1 }[e.key];
+  if (destino === undefined) return;
+  e.preventDefault();
+  irParaSlide(destino);
+});
+irParaSlide(0);
+
+function abrirAbaDoHash() {
+  const h = location.hash.slice(1);
+  if (["ocorrencias", "inspecoes", "teoria"].includes(h)) irParaAba(h);
+  else if (!h && state.tab !== "monitor") irParaAba("monitor");
+}
+window.addEventListener("hashchange", abrirAbaDoHash);
+abrirAbaDoHash();
 
 /* ---------------------------------------------------------------------
    Modal: abrir ocorrência / despachar equipe
