@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Segredos / variáveis de ambiente (credenciais do banco ficam só no Render)
+.env
+.env.*
+
+# SO / editores
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/

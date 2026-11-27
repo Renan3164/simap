@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SIMAP · Centro de Operações Ambientais</title>
+  <meta name="description" content="SIMAP — Monitoramento de desmatamento e queimadas por satélite (INPE) em tempo real." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310b981'/%3E%3Cpath d='M16 6c3 4 6 7 6 11a6 6 0 0 1-12 0c0-2 1-4 2-5 0 2 1 3 2 3 0-4 1-6 2-9z' fill='%2303141a'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- ===================== TOPO ===================== -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo"><i data-lucide="satellite"></i></div>
+      <div>
+        <h1>SIMAP <span class="tag">v2.0</span></h1>
+        <p>Centro de Operações · Desmatamento &amp; Queimadas</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="conn" id="conn" title="Estado da conexão com a API">
+        <span class="conn-dot"></span><span id="conn-txt">Conectando…</span>
+      </div>
+
+      <div class="live">
+        <button type="button" class="live-toggle on" id="btn-live" aria-pressed="true">
+          <span class="live-dot"></span>
+          <span>Tempo Real: <b id="live-txt">ATIVO</b></span>
+        </button>
+        <div class="live-meta">
+          <div class="live-bar"><div id="live-progress"></div></div>
+          <small>próxima em <b id="live-count">15</b>s · atualizado <b id="last-update">—</b></small>
+        </div>
+      </div>
+
+      <button type="button" class="btn btn-primary" id="btn-sync">
+        <i data-lucide="refresh-cw"></i><span>Sincronizar Agora</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===================== ABAS ===================== -->
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="monitor" role="tab"><i data-lucide="radar"></i>Monitoramento &amp; Mapa</button>
+    <button class="tab" data-tab="ocorrencias" role="tab"><i data-lucide="siren"></i>Ocorrências &amp; Despacho <span class="tab-badge" id="badge-oc">0</span></button>
+    <button class="tab" data-tab="inspecoes" role="tab"><i data-lucide="clipboard-check"></i>Inspeções</button>
+  </nav>
+
+  <main>
+    <!-- ===================== ABA 1: MONITORAMENTO ===================== -->
+    <section class="panel active" id="tab-monitor">
+      <div class="filters glass">
+        <div class="field">
+          <label for="f-bioma"><i data-lucide="trees"></i>Bioma</label>
+          <select id="f-bioma"><option value="">Todos os biomas</option></select>
+        </div>
+        <div class="field">
+          <label><i data-lucide="flag"></i>Status</label>
+          <div class="segmented" id="f-status">
+            <button data-v="" class="active">Todos</button>
+            <button data-v="PENDENTE">Pendente</button>
+            <button data-v="EM_ATENDIMENTO">Em Atendimento</button>
+            <button data-v="CONCLUIDO">Concluído</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="f-periodo"><i data-lucide="calendar-clock"></i>Período</label>
+          <select id="f-periodo">
+            <option value="24">Últimas 24 h</option>
+            <option value="168">Últimos 7 dias</option>
+            <option value="720">Últimos 30 dias</option>
+            <option value="" selected>Todo o histórico</option>
+          </select>
+        </div>
+        <div class="field grow">
+          <label for="f-busca"><i data-lucide="search"></i>Busca</label>
+          <input id="f-busca" type="search" placeholder="Bioma, satélite, #ID ou coordenada (ex.: -15.7, -47.9)" autocomplete="off" />
+        </div>
+        <button class="btn btn-ghost" id="btn-limpar" type="button" title="Limpar filtros"><i data-lucide="filter-x"></i></button>
+      </div>
+
+      <div class="kpis">
+        <article class="kpi glass" data-tone="fire">
+          <div class="kpi-icon"><i data-lucide="flame"></i></div>
+          <div><small>Focos ativos</small><strong id="k-ativos">—</strong><span class="kpi-sub" id="k-ativos-sub">&nbsp;</span></div>
+        </article>
+        <article class="kpi glass" data-tone="critical">
+          <div class="kpi-icon"><i data-lucide="triangle-alert"></i></div>
+          <div><small>Alertas pendentes</small><strong id="k-pendentes">—</strong><span class="kpi-sub">aguardando triagem</span></div>
+        </article>
+        <article class="kpi glass" data-tone="warning">
+          <div class="kpi-icon"><i data-lucide="siren"></i></div>
+          <div><small>Ocorrências em atendimento</small><strong id="k-ocorrencias">—</strong><span class="kpi-sub" id="k-oc-sub">&nbsp;</span></div>
+        </article>
+        <article class="kpi glass" data-tone="info">
+          <div class="kpi-icon"><i data-lucide="users"></i></div>
+          <div><small>Equipes em campo</small><strong id="k-equipes">—</strong><span class="kpi-sub" id="k-eq-sub">&nbsp;</span></div>
+        </article>
+        <article class="kpi glass" data-tone="good">
+          <div class="kpi-icon"><i data-lucide="land-plot"></i></div>
+          <div><small>Área total afetada</small><strong id="k-area">—</strong><span class="kpi-sub">hectares vistoriados</span></div>
+        </article>
+      </div>
+
+      <div class="grid-main">
+        <div class="card glass map-card">
+          <div class="card-head">
+            <h2><i data-lucide="map"></i>Mapa georreferenciado</h2>
+            <div class="legend">
+              <span><i class="dot dot-pendente"></i>Pendente</span>
+              <span><i class="dot dot-atendimento"></i>Em atendimento</span>
+              <span><i class="dot dot-concluido"></i>Concluído</span>
+            </div>
+          </div>
+          <div id="mapa"></div>
+        </div>
+
+        <div class="card glass feed-card">
+          <div class="card-head">
+            <h2><i data-lucide="activity"></i>Feed de alertas</h2>
+            <small class="muted" id="feed-count">—</small>
+          </div>
+          <ul id="feed" class="feed"></ul>
+        </div>
+      </div>
+
+      <div class="grid-charts">
+        <div class="card glass">
+          <div class="card-head">
+            <h2><i data-lucide="chart-bar"></i>Focos por bioma</h2>
+            <small class="muted">com filtros aplicados</small>
+          </div>
+          <div class="chart-box"><canvas id="chart-bioma" aria-label="Focos por bioma"></canvas></div>
+        </div>
+        <div class="card glass">
+          <div class="card-head">
+            <h2><i data-lucide="chart-line"></i>Evolução temporal das detecções</h2>
+            <div class="segmented small" id="f-gran">
+              <button data-v="hora" class="active">48 h</button>
+              <button data-v="dia">30 dias</button>
+            </div>
+          </div>
+          <div class="chart-box"><canvas id="chart-serie" aria-label="Detecções ao longo do tempo"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ABA 2: OCORRÊNCIAS ===================== -->
+    <section class="panel" id="tab-ocorrencias">
+      <div class="grid-ops">
+        <div class="card glass">
+          <div class="card-head">
+            <h2><i data-lucide="siren"></i>Ocorrências</h2>
+            <div class="head-actions">
+              <div class="segmented small" id="f-oc">
+                <button data-v="ABERTAS" class="active">Abertas</button>
+                <button data-v="">Todas</button>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-nova-oc" type="button"><i data-lucide="plus"></i>Nova ocorrência</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr>
+                <th>#</th><th>Bioma</th><th>Coordenadas</th><th>Órgão</th><th>Severidade</th>
+                <th>Status</th><th>Abertura</th><th>Área (ha)</th><th></th>
+              </tr></thead>
+              <tbody id="tb-oc"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card glass">
+            <div class="card-head">
+              <h2><i data-lucide="landmark"></i>Órgãos de fiscalização</h2>
+              <button class="btn btn-ghost btn-sm" type="button" data-toggle="form-orgao"><i data-lucide="plus"></i>Cadastrar</button>
+            </div>
+            <form id="form-orgao" class="mini-form" hidden>
+              <input name="nome_orgao" placeholder="Nome do órgão" required minlength="2" />
+              <div class="row">
+                <input name="sigla" placeholder="Sigla" required minlength="2" maxlength="20" />
+                <select name="esfera_atuacao">
+                  <option>FEDERAL</option><option>ESTADUAL</option><option>MUNICIPAL</option>
+                </select>
+              </div>
+              <input name="telefone_contato" placeholder="Telefone de contato" />
+              <button class="btn btn-primary btn-sm" type="submit">Salvar órgão</button>
+            </form>
+            <ul class="list" id="lista-orgaos"></ul>
+          </div>
+
+          <div class="card glass">
+            <div class="card-head">
+              <h2><i data-lucide="users"></i>Equipes de campo</h2>
+              <button class="btn btn-ghost btn-sm" type="button" data-toggle="form-equipe"><i data-lucide="plus"></i>Cadastrar</button>
+            </div>
+            <form id="form-equipe" class="mini-form" hidden>
+              <select name="id_orgao" class="sel-orgaos" required></select>
+              <input name="nome_equipe" placeholder="Nome da equipe" required minlength="2" />
+              <input name="lider_responsavel" placeholder="Líder responsável" required minlength="2" />
+              <button class="btn btn-primary btn-sm" type="submit">Salvar equipe</button>
+            </form>
+            <ul class="list" id="lista-equipes"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ABA 3: INSPEÇÕES ===================== -->
+    <section class="panel" id="tab-inspecoes">
+      <div class="grid-ops">
+        <div class="card glass">
+          <div class="card-head"><h2><i data-lucide="clipboard-pen"></i>Registrar laudo de campo</h2></div>
+          <form id="form-inspecao" class="form">
+            <div class="field">
+              <label for="i-oc">Ocorrência em atendimento</label>
+              <select id="i-oc" name="id_ocorrencia" required></select>
+            </div>
+            <div class="oc-resumo" id="i-oc-resumo"></div>
+            <div class="field">
+              <label for="i-eq">Equipe que realizou a vistoria</label>
+              <select id="i-eq" name="id_equipe" required></select>
+            </div>
+            <div class="field">
+              <label for="i-area">Área afetada (ha)</label>
+              <input id="i-area" name="area_afetada_ha" type="number" min="0" step="0.01" required placeholder="0,00" />
+            </div>
+            <div class="field">
+              <label for="i-rel">Relatório de campo</label>
+              <textarea id="i-rel" name="relatorio_campo" rows="5" minlength="5" required
+                placeholder="Descreva a situação encontrada, causa provável, medidas adotadas…"></textarea>
+            </div>
+            <label class="check"><input type="checkbox" name="encerrar_ocorrencia" checked />
+              <span>Encerrar a ocorrência (alerta e ocorrência passam a <b>CONCLUÍDO</b> e a equipe volta a ficar disponível)</span></label>
+            <button class="btn btn-primary" type="submit"><i data-lucide="check-check"></i>Registrar inspeção</button>
+          </form>
+        </div>
+
+        <div class="card glass">
+          <div class="card-head"><h2><i data-lucide="history"></i>Histórico de inspeções</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>#</th><th>Data</th><th>Ocorrência</th><th>Bioma</th><th>Equipe</th><th>Área (ha)</th><th>Relatório</th></tr></thead>
+              <tbody id="tb-insp"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== MODAL: OCORRÊNCIA / DESPACHO ===================== -->
+  <div class="modal-backdrop" id="modal-oc" hidden>
+    <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="modal-oc-title">
+      <div class="modal-head">
+        <h3 id="modal-oc-title"><i data-lucide="send"></i>Abrir ocorrência &amp; despachar equipe</h3>
+        <button class="icon-btn" data-close type="button" aria-label="Fechar"><i data-lucide="x"></i></button>
+      </div>
+      <form id="form-oc" class="form">
+        <div class="field" id="m-alerta-wrap">
+          <label for="m-alerta">Alerta de satélite</label>
+          <select id="m-alerta" name="id_alerta" required></select>
+        </div>
+        <div class="alert-info" id="m-alerta-info"></div>
+        <div class="field">
+          <label for="m-orgao">Órgão fiscalizador</label>
+          <select id="m-orgao" name="id_orgao" class="sel-orgaos" required></select>
+        </div>
+        <div class="field">
+          <label>Nível de severidade</label>
+          <div class="segmented sev" id="m-sev">
+            <button type="button" data-v="BAIXO">Baixo</button>
+            <button type="button" data-v="MEDIO" class="active">Médio</button>
+            <button type="button" data-v="ALTO">Alto</button>
+            <button type="button" data-v="CRITICO">Crítico</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="m-equipe">Equipe de campo a despachar</label>
+          <select id="m-equipe" name="id_equipe"></select>
+          <small class="muted">Somente equipes disponíveis do órgão escolhido. A equipe passa a <b>EM MISSÃO</b>.</small>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" type="button" data-close>Cancelar</button>
+          <button class="btn btn-primary" type="submit"><i data-lucide="send"></i>Abrir e despachar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
