@@ -193,18 +193,27 @@ def _definicao_para_add(definicao: str) -> str:
 
 def diagnostico_schema(conn) -> dict:
     existentes: dict[str, set[str]] = {}
+    obrigatorias: dict[str, dict[str, str]] = {}  # NOT NULL, sem DEFAULT, sem AUTO_INCREMENT
     for r in linhas(conn, """
-        SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE()
+        SELECT TABLE_NAME AS t, COLUMN_NAME AS c, COLUMN_TYPE AS tipo, IS_NULLABLE AS nulo,
+               COLUMN_DEFAULT AS padrao, EXTRA AS extra
+        FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
     """):
-        existentes.setdefault(r["t"].lower(), set()).add(r["c"].lower())
+        t, c = r["t"].lower(), r["c"].lower()
+        existentes.setdefault(t, set()).add(c)
+        if r["nulo"] == "NO" and r["padrao"] is None and "auto_increment" not in (r["extra"] or "").lower():
+            obrigatorias.setdefault(t, {})[c] = r["tipo"]
     resultado = {}
     for tabela, cols in colunas_esperadas().items():
-        atuais = existentes.get(tabela.lower())
+        t = tabela.lower()
+        atuais = existentes.get(t)
+        extras = sorted(atuais - {c.lower() for c, _ in cols}) if atuais else []
         resultado[tabela] = {
             "existe": atuais is not None,
             "colunas_faltando": [c for c, _ in cols if atuais is not None and c.lower() not in atuais],
-            "colunas_extras": sorted(atuais - {c.lower() for c, _ in cols}) if atuais else [],
+            "colunas_extras": extras,
+            # colunas legadas que a API não preenche e que bloqueariam INSERTs
+            "extras_obrigatorias": {c: obrigatorias[t][c] for c in extras if c in obrigatorias.get(t, {})},
         }
     return resultado
 
@@ -216,6 +225,11 @@ def migrar_colunas_faltantes(conn) -> list[str]:
     for tabela, info in diagnostico_schema(conn).items():
         for col in info["colunas_faltando"]:
             sql = f"ALTER TABLE `{tabela}` ADD COLUMN `{col}` {_definicao_para_add(defs[tabela][col])}"
+            conn.exec_driver_sql(sql)
+            aplicadas.append(sql)
+            log.warning("Migração aplicada: %s", sql)
+        for col, tipo in info["extras_obrigatorias"].items():
+            sql = f"ALTER TABLE `{tabela}` MODIFY COLUMN `{col}` {tipo} NULL"
             conn.exec_driver_sql(sql)
             aplicadas.append(sql)
             log.warning("Migração aplicada: %s", sql)
