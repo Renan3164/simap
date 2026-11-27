@@ -631,7 +631,8 @@ _reclassificando = threading.Lock()
 def _complementar_com_csv(rows: list[dict], max_dias: int = 4) -> int:
     """Preenche FRP / satélite / município dos alertas antigos casando (data, lat, lon)
     com os CSVs diários do INPE (só para os dias que ainda estão no servidor)."""
-    faltando = [r for r in rows if r["frp"] is None and r["satelite"] and r["satelite"] != "SIMULACAO"]
+    faltando = [r for r in rows if r["frp"] is None and r["focos_proximos"] is None
+                and r["satelite"] and r["satelite"] != "SIMULACAO"]
     dias = sorted({r["data_hora_deteccao"].date() for r in faltando}, reverse=True)[:max_dias]
     preenchidos = 0
     for dia in dias:
@@ -641,7 +642,7 @@ def _complementar_com_csv(rows: list[dict], max_dias: int = 4) -> int:
         idx = {(f["data"], round(f["lat"], 4), round(f["lon"], 4)): f for f in ler_csv_inpe(txt)}
         for r in faltando:
             f = idx.get((r["data_hora_deteccao"], round(float(r["latitude"]), 4), round(float(r["longitude"]), 4)))
-            if f:
+            if f and r.get("focos_proximos") is None:  # focos_proximos marca "já complementado"
                 for k in ("satelite", "municipio", "estado", "frp", "risco_fogo", "precipitacao",
                           "dias_sem_chuva", "focos_proximos"):
                     if r.get(k) is None:
