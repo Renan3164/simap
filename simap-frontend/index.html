@@ -51,6 +51,7 @@
     <button class="tab" data-tab="ocorrencias" role="tab"><i data-lucide="siren"></i>Ocorrências &amp; Despacho <span class="tab-badge" id="badge-oc">0</span></button>
     <button class="tab" data-tab="inspecoes" role="tab"><i data-lucide="clipboard-check"></i>Inspeções</button>
     <button class="tab" data-tab="teoria" role="tab"><i data-lucide="presentation"></i>Base Teórica</button>
+    <button class="tab" data-tab="apresentacao" role="tab"><i data-lucide="gallery-horizontal"></i>Apresentação</button>
   </nav>
 
   <main>
@@ -386,10 +387,41 @@
         </div>
 
         <footer class="deck-nav">
-          <button class="btn btn-ghost" id="slide-ant" type="button"><i data-lucide="chevron-left"></i>Anterior</button>
-          <div class="deck-dots" id="slide-dots" role="tablist" aria-label="Slides"></div>
-          <span class="deck-count mono" id="slide-count" aria-live="polite">1 / 4</span>
-          <button class="btn btn-primary" id="slide-prox" type="button">Próximo<i data-lucide="chevron-right"></i></button>
+          <button class="btn btn-ghost" data-ir="ant" type="button"><i data-lucide="chevron-left"></i>Anterior</button>
+          <div class="deck-dots" role="tablist" aria-label="Slides"></div>
+          <span class="deck-count mono" aria-live="polite">1 / 4</span>
+          <button class="btn btn-primary" data-ir="prox" type="button">Próximo<i data-lucide="chevron-right"></i></button>
+        </footer>
+      </div>
+      <p class="muted small deck-hint">Use ← → para navegar · Home/End para o primeiro/último slide</p>
+    </section>
+
+    <!-- ===================== ABA 5: APRESENTAÇÃO (slides em imagem) ===================== -->
+    <section class="panel" id="tab-apresentacao" aria-roledescription="apresentação" aria-label="Apresentação do SIMAP">
+      <div class="deck glass">
+        <div class="deck-stage deck-stage-img">
+          <article class="slide slide-img active" data-titulo="Capa" aria-roledescription="slide">
+            <img src="slides/apresentacao-1.jpg" width="1920" height="1080" alt="SIMAP, Sistema de Monitoramento Ambiental por Satélite. Sustentabilidade: combate a queimadas e desmatamento. Do alerta do satélite à ação em campo.">
+          </article>
+          <article class="slide slide-img" data-titulo="Contexto" aria-roledescription="slide">
+            <img src="slides/apresentacao-2.jpg" width="1920" height="1080" loading="lazy" alt="01 Contexto: o clima está deixando o fogo mais perigoso. Queimadas e desmatamento são o foco do nosso tema de sustentabilidade. Seca prevista para 2027 na Amazônia e no Nordeste deixa a vegetação mais inflamável. Cada hora conta quando o fogo começa, e é aí que os dados fazem diferença. NOAA, junho de 2026: novo El Niño, confirmado em junho de 2026, pode ser o mais forte desde 1950.">
+          </article>
+          <article class="slide slide-img" data-titulo="Problema" aria-roledescription="slide">
+            <img src="slides/apresentacao-3.jpg" width="1920" height="1080" loading="lazy" alt="02 Problema: o satélite detecta rápido, a ação em campo demora. 14.693 eventos de fogo registrados pelo INPE só em junho de 2026. 3,22 milhões de hectares queimados em junho de 2026, um pouco mais que Sergipe e o DF juntos. 8.850 km² desmatados na Amazônia e no Cerrado, de agosto de 2025 a julho de 2026. O gargalo: mapeamento lento e dados de satélite que não chegam às equipes de fiscalização. Fonte: INPE, Infoqueima e PRODES 2026.">
+          </article>
+          <article class="slide slide-img" data-titulo="Solução" aria-roledescription="slide">
+            <img src="slides/apresentacao-4.jpg" width="1920" height="1080" loading="lazy" alt="03 Solução: SIMAP, do alerta à fiscalização em um só lugar. Plataforma web com banco MySQL que centraliza os alertas em um painel. Passo 1, Alerta: satélite detecta queimada ou desmatamento e o alerta aparece no painel. Passo 2, Ocorrência: a partir do alerta, abre-se uma ocorrência no sistema. Passo 3, Equipe: uma equipe de fiscalização é enviada ao local. Passo 4, Inspeção: registro da inspeção, com relatório e multa aplicada.">
+          </article>
+          <article class="slide slide-img" data-titulo="Tecnologias" aria-roledescription="slide">
+            <img src="slides/apresentacao-5.jpg" width="1920" height="1080" loading="lazy" alt="04 Tecnologias: na nuvem, perto do campo. Back-end: Python, regras de negócio e integração com o banco. Banco de dados: MySQL, relacional com alertas, ocorrências, equipes e inspeções. Front-end: HTML, CSS e JS, painel acessado pelo navegador. Hospedagem do banco: Railway, MySQL disponível na nuvem. Hospedagem da aplicação: Render, sistema acessível de qualquer lugar, inclusive em campo.">
+          </article>
+        </div>
+
+        <footer class="deck-nav">
+          <button class="btn btn-ghost" data-ir="ant" type="button"><i data-lucide="chevron-left"></i>Anterior</button>
+          <div class="deck-dots" role="tablist" aria-label="Slides"></div>
+          <span class="deck-count mono" aria-live="polite">1 / 5</span>
+          <button class="btn btn-primary" data-ir="prox" type="button">Próximo<i data-lucide="chevron-right"></i></button>
         </footer>
       </div>
       <p class="muted small deck-hint">Use ← → para navegar · Home/End para o primeiro/último slide</p>

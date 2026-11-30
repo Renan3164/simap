@@ -443,3 +443,8 @@ select option { background: var(--surface-solid); }
   .flow li + li::before { display: none; }
   .deck-stage { padding: 20px 18px 14px; }
 }
+
+/* Apresentação (slides em imagem 16:9) */
+.deck-stage-img { display: flex; align-items: center; justify-content: center; padding: 18px; }
+.slide-img.active { display: flex; justify-content: center; width: 100%; }
+.slide-img img { display: block; width: 100%; max-width: calc((100vh - 290px) * 16 / 9); height: auto; aspect-ratio: 16 / 9; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }

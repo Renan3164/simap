@@ -613,37 +613,44 @@ $$(".tab").forEach((t) => t.addEventListener("click", () => {
   history.replaceState(null, "", t.dataset.tab === "monitor" ? location.pathname + location.search : `#${t.dataset.tab}`);
 }));
 /* ---------------------------------------------------------------------
-   Base Teórica: slides com Anterior/Próximo, pontos e teclado
+   Apresentações (Base Teórica e Apresentação): Anterior/Próximo, pontos e teclado
    --------------------------------------------------------------------- */
-const slides = $$("#tab-teoria .slide");
-let slideAtual = 0;
-$("#slide-dots").innerHTML = slides.map((s, i) =>
-  `<button type="button" role="tab" data-i="${i}" title="${esc(s.dataset.titulo)}" aria-label="Slide ${i + 1}: ${esc(s.dataset.titulo)}"></button>`).join("");
-function irParaSlide(i) {
-  slideAtual = Math.max(0, Math.min(slides.length - 1, i));
-  slides.forEach((s, j) => { s.classList.toggle("active", j === slideAtual); s.setAttribute("aria-hidden", String(j !== slideAtual)); });
-  $$("#slide-dots button").forEach((b, j) => { b.classList.toggle("active", j === slideAtual); b.setAttribute("aria-selected", String(j === slideAtual)); });
-  $("#slide-count").textContent = `${slideAtual + 1} / ${slides.length}`;
-  $("#slide-ant").disabled = slideAtual === 0;
-  $("#slide-prox").disabled = slideAtual === slides.length - 1;
+const decks = {};
+function criarDeck(tab) {
+  const sec = $(`#tab-${tab}`);
+  const slides = $$(".slide", sec), dots = $(".deck-dots", sec);
+  const deck = { atual: 0, total: slides.length };
+  dots.innerHTML = slides.map((s, i) =>
+    `<button type="button" role="tab" data-i="${i}" title="${esc(s.dataset.titulo)}" aria-label="Slide ${i + 1}: ${esc(s.dataset.titulo)}"></button>`).join("");
+  deck.ir = (i) => {
+    deck.atual = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, j) => { s.classList.toggle("active", j === deck.atual); s.setAttribute("aria-hidden", String(j !== deck.atual)); });
+    $$("button", dots).forEach((b, j) => { b.classList.toggle("active", j === deck.atual); b.setAttribute("aria-selected", String(j === deck.atual)); });
+    $(".deck-count", sec).textContent = `${deck.atual + 1} / ${slides.length}`;
+    $('[data-ir="ant"]', sec).disabled = deck.atual === 0;
+    $('[data-ir="prox"]', sec).disabled = deck.atual === slides.length - 1;
+  };
+  $('[data-ir="ant"]', sec).addEventListener("click", () => deck.ir(deck.atual - 1));
+  $('[data-ir="prox"]', sec).addEventListener("click", () => deck.ir(deck.atual + 1));
+  dots.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) deck.ir(Number(b.dataset.i)); });
+  deck.ir(0);
+  decks[tab] = deck;
 }
-$("#slide-ant").addEventListener("click", () => irParaSlide(slideAtual - 1));
-$("#slide-prox").addEventListener("click", () => irParaSlide(slideAtual + 1));
-$("#slide-dots").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) irParaSlide(Number(b.dataset.i)); });
+["teoria", "apresentacao"].forEach(criarDeck);
 document.addEventListener("keydown", (e) => {
-  if (state.tab !== "teoria" || !$("#modal-oc").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
+  const deck = decks[state.tab];
+  if (!deck || !$("#modal-oc").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.target.closest("input, textarea, select, [contenteditable]")) return;
-  const destino = { ArrowRight: slideAtual + 1, PageDown: slideAtual + 1, ArrowLeft: slideAtual - 1, PageUp: slideAtual - 1,
-                    Home: 0, End: slides.length - 1 }[e.key];
+  const destino = { ArrowRight: deck.atual + 1, PageDown: deck.atual + 1, ArrowLeft: deck.atual - 1, PageUp: deck.atual - 1,
+                    Home: 0, End: deck.total - 1 }[e.key];
   if (destino === undefined) return;
   e.preventDefault();
-  irParaSlide(destino);
+  deck.ir(destino);
 });
-irParaSlide(0);
 
 function abrirAbaDoHash() {
   const h = location.hash.slice(1);
-  if (["ocorrencias", "inspecoes", "teoria"].includes(h)) irParaAba(h);
+  if (["ocorrencias", "inspecoes", "teoria", "apresentacao"].includes(h)) irParaAba(h);
   else if (!h && state.tab !== "monitor") irParaAba("monitor");
 }
 window.addEventListener("hashchange", abrirAbaDoHash);
